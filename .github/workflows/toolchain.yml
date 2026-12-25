@@ -82,10 +82,12 @@ jobs:
           ( cd "gcc-${GCC_VERSION}" && ./contrib/download_prerequisites )
 
           # --- binutils ---
+          # --without-zstd: else configure finds Homebrew's libzstd on the macOS runners, and as, ld,
+          # nm, objcopy ... do not start on a Mac without it. (Only for zstd-compressed debug sections.)
           mkdir build-binutils && cd build-binutils
           "../binutils-${BINUTILS_VERSION}/configure" \
             --target=m68k-elf --prefix="$PREFIX" \
-            --disable-nls --disable-werror --without-headers --without-newlib
+            --disable-nls --disable-werror --without-headers --without-newlib --without-zstd
           make -j"$JOBS"
           make install
           cd ..
@@ -133,7 +135,7 @@ jobs:
               ( cd "gcc-${GCC_VERSION}" && ./contrib/download_prerequisites )
               mkdir build-binutils && cd build-binutils
               "../binutils-${BINUTILS_VERSION}/configure" --target=m68k-elf --prefix="$PREFIX" \
-                --disable-nls --disable-werror --without-headers --without-newlib
+                --disable-nls --disable-werror --without-headers --without-newlib --without-zstd
               make -j"$JOBS"; make install; cd ..
               mkdir build-gcc && cd build-gcc
               "../gcc-${GCC_VERSION}/configure" --target=m68k-elf --prefix="$PREFIX" \
@@ -188,7 +190,7 @@ jobs:
           mkdir build-binutils-lx && cd build-binutils-lx
           "../binutils-${BINUTILS_VERSION}/configure" \
             --target=$TGT --prefix="$LXPREFIX" \
-            --disable-nls --disable-werror --without-headers --without-newlib
+            --disable-nls --disable-werror --without-headers --without-newlib --without-zstd
           make -j"$JOBS"; make install; cd ..
 
           mkdir build-gcc-lx && cd build-gcc-lx
@@ -238,7 +240,7 @@ jobs:
           mkdir build-binutils-w && cd build-binutils-w
           "../binutils-${BINUTILS_VERSION}/configure" \
             --build=x86_64-linux-gnu --host=$HOST --target=$TGT --prefix="$WINPREFIX" \
-            --disable-nls --disable-werror --without-headers --without-newlib
+            --disable-nls --disable-werror --without-headers --without-newlib --without-zstd
           make -j"$JOBS"; make install; cd ..
 
           ###############################################################
@@ -356,12 +358,22 @@ jobs:
           BIN="$RUNNER_TEMP/out/m68k-elf-toolchain/bin"
           "$BIN/m68k-elf-gcc" --version
           "$BIN/m68k-elf-gcc" -print-prog-name=cc1
-          echo "=== dependency audit (expect system libs only) ==="
-          if [ "${{ matrix.os }}" = macos ]; then
-            otool -L "$BIN/m68k-elf-gcc"
-          else
-            ldd "$BIN/m68k-elf-gcc" || true
-          fi
+          set +x
+          echo "=== dependency audit: every program of the tree, system libraries only ==="
+          bad=0; n=0
+          while IFS= read -r f; do
+            case "$(file -b "$f")" in Mach-O*|ELF*executable*|ELF*shared*) ;; *) continue ;; esac
+            n=$((n + 1))
+            if [ "${{ matrix.os }}" = macos ]; then
+              own="$(otool -D "$f" | tail -n +2)"       # a library's own name is in its list too
+              libs="$(otool -L "$f" | awk 'NR > 1 {print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' | grep -vxF "${own:-/}" || true)"
+            else
+              libs="$(ldd "$f" 2>/dev/null | grep -E 'libzstd|not found' || true)"
+            fi
+            if [ -n "$libs" ]; then echo "ERROR: ${f#"$BIN"/} needs" $libs >&2; bad=1; fi
+          done < <(find "$BIN/.." -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \))
+          echo "$n programs and libraries checked"
+          [ "$n" -gt 10 ] && [ "$bad" = 0 ]
 
       - name: Package
         id: pkg
